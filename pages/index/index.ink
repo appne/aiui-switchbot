@@ -5,9 +5,10 @@
 </script>
 
 <script setup>
-// swb-b1 (2026-11-27): SwitchBot status viewer + bedroom AC
+// swb-b2 (2026-11-27): SwitchBot status viewer + bedroom AC
 // remote for Rokid Glasses. Design: switchbot-laptop/
-// AIUI-DESIGN.md (user-approved 2026-11-27).
+// AIUI-DESIGN.md (user-approved 2026-11-27); b2 UI redesign
+// user-specced and device-driven the same day.
 // The page talks ONLY to the laptop listener
 // (POST /switchbot/status, POST /switchbot/ac, talk token in
 // the header — same treatment as the talk/radar repos, user
@@ -20,24 +21,36 @@
 // a Tokyo router). The AC device id is fixed in the listener;
 // every send is a full setAll state, never a toggle.
 // The AC state shown is the last state SENT by this system
-// (the listener's record), labelled 送信記録: IR is one-way
-// and the AC's real state cannot be read back.
-// Screens: status (hub temp/humidity, AC sent record, all 6
-// plugs read-only, menu) -> ac (power on/off send at once,
-// mode ->, temp ->) -> mode select / temp adjust. Mode and
-// temp sends go out with power ON even when the record says
-// OFF (user decision 2026-11-27).
-// Gestures (zaisen/radar/odekake lineage): swipe up/down =
-// move selection (temp screen: -/+1 deg), tap = execute,
-// BACK = one level back (top screen: refresh); BACK within
-// 3 s of a swipe or of the previous BACK is NOT consumed and
-// passes through to the OS exit (zai-b40/rdr-b12 rule).
+// (the listener's record): IR is one-way and the AC's real
+// state cannot be read back.
+// Screens: status (hub temp/humidity, plugs read-only, and
+// a menu whose AC row itself shows the last sent state,
+// e.g. ▶エアコン:off:暖房:30℃, or ▶エアコン:--:--:--℃ when
+// nothing was ever sent) -> ac edit flow with a cursor that
+// moves right on tap and left on BACK:
+//   エアコン[off]暖房:30℃   power field (swipe: on/off)
+//   tap with off -> send OFF, back to status
+//   tap with on  -> mode field
+//   エアコン:on[暖房]30℃    mode field (swipe cycles
+//                            暖房/冷房/除湿/自動 — no fan,
+//                            user decision 2026-11-27)
+//   tap -> temp field
+//   エアコン:on:暖房[30℃]   temp field (swipe: -/+1 deg)
+//   tap -> send, back to status
+// Edits are a working copy only: returning to the status
+// screen without sending discards them, and the AC row
+// always renders the last SENT state again.
+// BACK in this agent (user decision 2026-11-27): BACK only
+// moves the cursor left / steps back inside the edit flow;
+// the tap/swipe-then-BACK pass-through of the other agents
+// is NOT used here. On the status screen BACK is never
+// consumed — it exits the agent.
 // Tap detection is the odk-b7 form: GlobalHook keyUp arms a
 // 500 ms timer that fires the tap, Enter keyUp confirms at
 // once, and any arrow keyDown/keyUp cancels the arm (a long
 // swipe's late ArrowDown keyUp used to fire a spurious tap).
-const MODES = ['heat', 'cool', 'dry', 'fan', 'auto'];
-const MODE_LABEL = { heat: '暖房', cool: '冷房', dry: '除湿', fan: '送風', auto: '自動' };
+const MODES = ['heat', 'cool', 'dry', 'auto'];
+const MODE_LABEL = { heat: '暖房', cool: '冷房', dry: '除湿', auto: '自動' };
 function hhmm(ms) {
   const d = new Date(ms);
   return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
@@ -47,7 +60,7 @@ function fmtW(w) { return String(Math.round(w * 10) / 10) + 'W'; }
 
 export default {
   data: {
-    build: 'swb-b1',
+    build: 'swb-b2',
     head: 'SwitchBot',
     footLine: '',
     L0: '', L1: '', L2: '', L3: '', L4: '', L5: '', L6: '', L7: '',
@@ -61,8 +74,10 @@ export default {
   _token: 'gchat-4c1d9a72',
   _screen: 'status',
   _sel: 0,
-  _modeSel: 0,
-  _tempEdit: 26,
+  _field: 0,
+  _wPower: 'off',
+  _wMode: 'heat',
+  _wTemp: 26,
   _hub: null,
   _plugs: null,
   _ac: null,
@@ -72,8 +87,6 @@ export default {
   _sending: false,
   _tapTimer: null,
   _tapLockUntil: 0,
-  _lastBackAt: 0,
-  _lastInteractAt: 0,
   _pollTimer: null,
   _pollLeft: 0,
   pollMs: 3000,
@@ -82,12 +95,20 @@ export default {
     this.render();
     this.fetchStatus();
   },
-  curMode() { return this._ac ? this._ac.mode : 'heat'; },
-  curTemp() { return this._ac ? this._ac.temp : 26; },
-  acText() {
-    if (!this._ac) return '不明';
-    return MODE_LABEL[this._ac.mode] + ' ' + this._ac.temp + '℃ '
-      + (this._ac.power === 'on' ? 'ON' : 'OFF') + ' (' + hhmm(this._ac.at) + ')';
+  acRowText() {
+    if (!this._ac) return 'エアコン:--:--:--℃';
+    return 'エアコン:' + this._ac.power + ':' + MODE_LABEL[this._ac.mode]
+      + ':' + this._ac.temp + '℃';
+  },
+  editLine() {
+    const m = MODE_LABEL[this._wMode];
+    if (this._field === 0) {
+      return 'エアコン[' + this._wPower + ']' + m + ':' + this._wTemp + '℃';
+    }
+    if (this._field === 1) {
+      return 'エアコン:' + this._wPower + '[' + m + ']' + this._wTemp + '℃';
+    }
+    return 'エアコン:' + this._wPower + ':' + m + '[' + this._wTemp + '℃]';
   },
   menuLine(label, idx) {
     return (this._sel === idx ? '▶ ' : '　') + label;
@@ -100,7 +121,6 @@ export default {
       lines.push(this._hub
         ? '室温 ' + fmtNum(this._hub.temp) + '℃ 湿度 ' + fmtNum(this._hub.hum) + '%'
         : '室温 取得中…');
-      lines.push('AC 送信記録: ' + this.acText());
       lines.push('プラグ電力（読専）');
       if (this._plugs) {
         for (let i = 0; i < this._plugs.length; i++) {
@@ -114,42 +134,23 @@ export default {
       }
       lines.push('');
       if (this._msg) lines.push(this._msg);
-      lines.push(this.menuLine('エアコン操作', 0));
+      lines.push(this.menuLine(this.acRowText(), 0));
       lines.push(this.menuLine('状態を更新', 1));
       foot += this._fetchedAt
         ? ' ' + hhmm(this._fetchedAt) + '取得 スワイプ:選択 タップ:実行'
         : ' スワイプ:選択 タップ:実行';
-    } else if (this._screen === 'ac') {
-      head = 'エアコン操作';
-      lines.push('送信記録: ' + this.acText());
-      lines.push(this.menuLine('電源ON', 0));
-      lines.push(this.menuLine('電源OFF', 1));
-      lines.push(this.menuLine('モード切替 →', 2));
-      lines.push(this.menuLine('温度設定 →', 3));
-      if (this._msg) lines.push(this._msg);
-      foot += ' タップ:送信/移動 BACK:戻る';
-    } else if (this._screen === 'mode') {
-      head = 'モード切替';
-      lines.push('現在: ' + (this._ac ? MODE_LABEL[this._ac.mode] : '不明'));
-      for (let i = 0; i < MODES.length; i++) {
-        lines.push((this._modeSel === i ? '▶ ' : '　') + MODE_LABEL[MODES[i]]);
-      }
-      if (this._msg) lines.push(this._msg);
-      foot += ' タップ:送信(電源ON) BACK:戻る';
     } else {
-      head = '温度設定';
+      head = 'エアコン操作';
       lines.push('');
-      lines.push('　' + this._tempEdit + '℃');
-      lines.push('スワイプ: 上下で変更');
+      lines.push(this.editLine());
       if (this._msg) lines.push(this._msg);
-      foot += ' タップ:送信(電源ON) BACK:やめる';
+      foot += ' スワイプ:変更 タップ:決定 BACK:戻る';
     }
     const patch = { head: head, footLine: foot };
     for (let k = 0; k < 14; k++) {
       patch['L' + k] = lines[k] || '';
       patch['L' + k + 'c'] = patch['L' + k] ? 'line' : 'line gone';
     }
-    if (this._screen === 'temp') patch.L1c = 'big';
     this.setData(patch);
   },
   refresh() {
@@ -189,7 +190,29 @@ export default {
     if (this._pollTimer) clearTimeout(this._pollTimer);
     this._pollTimer = setTimeout(() => { this._pollTimer = null; this.fetchStatus(); }, this.pollMs);
   },
-  sendAc(power, mode, temp, after) {
+  enterEdit() {
+    if (this._ac) {
+      this._wPower = this._ac.power;
+      this._wMode = this._ac.mode;
+      this._wTemp = this._ac.temp;
+    } else {
+      this._wPower = 'off';
+      this._wMode = 'heat';
+      this._wTemp = 26;
+    }
+    if (MODES.indexOf(this._wMode) < 0) this._wMode = 'heat';
+    this._field = 0;
+    this._screen = 'ac';
+    this._msg = '';
+  },
+  backToStatus() {
+    this._screen = 'status';
+    this._sel = 0;
+    this._msg = '';
+    this.render();
+    this.refresh();
+  },
+  sendAc(power, mode, temp) {
     if (this._sending) return;
     this._sending = true;
     this._msg = '送信中…';
@@ -205,12 +228,11 @@ export default {
           const d = (res && res.data) || {};
           if (res && res.statusCode === 200 && d.ac) {
             this._ac = d.ac;
-            this._msg = '送信しました';
-            if (after) after();
+            this.backToStatus();
           } else {
             this._msg = '送信失敗';
+            this.render();
           }
-          this.render();
         },
         fail: () => { this._sending = false; this._msg = '送信失敗'; this.render(); }
       });
@@ -222,75 +244,61 @@ export default {
   },
   fireTap() {
     this._tapLockUntil = Date.now() + 700;
-    this._lastInteractAt = Date.now();
     if (this._sending) return;
     if (this._screen === 'status') {
       if (this._sel === 0) {
-        this._screen = 'ac';
-        this._sel = 0;
-        this._msg = '';
+        this.enterEdit();
       } else {
         this._msg = '';
         this.refresh();
       }
-    } else if (this._screen === 'ac') {
-      if (this._sel === 0) {
-        this.sendAc('on', this.curMode(), this.curTemp(), null);
-      } else if (this._sel === 1) {
-        this.sendAc('off', this.curMode(), this.curTemp(), null);
-      } else if (this._sel === 2) {
-        this._screen = 'mode';
-        this._modeSel = MODES.indexOf(this.curMode());
-        if (this._modeSel < 0) this._modeSel = 0;
-        this._msg = '';
-      } else {
-        this._screen = 'temp';
-        this._tempEdit = this.curTemp();
-        this._msg = '';
+    } else if (this._field === 0) {
+      if (this._wPower === 'off') {
+        this.sendAc('off', this._wMode, this._wTemp);
+        return;
       }
-    } else if (this._screen === 'mode') {
-      const mode = MODES[this._modeSel];
-      const temp = this.curTemp();
-      this.sendAc('on', mode, temp, () => { this._screen = 'ac'; this._sel = 0; });
+      this._field = 1;
+    } else if (this._field === 1) {
+      this._field = 2;
     } else {
-      const mode = this.curMode();
-      const temp = this._tempEdit;
-      this.sendAc('on', mode, temp, () => { this._screen = 'ac'; this._sel = 0; });
+      this.sendAc('on', this._wMode, this._wTemp);
+      return;
     }
     this.render();
   },
   doSwipe(down) {
-    this._lastInteractAt = Date.now();
-    if (this._screen === 'temp') {
-      this._tempEdit += down ? -1 : 1;
-      if (this._tempEdit < 16) this._tempEdit = 16;
-      if (this._tempEdit > 30) this._tempEdit = 30;
-    } else if (this._screen === 'mode') {
+    if (this._screen === 'status') {
+      this._sel = (this._sel + (down ? 1 : -1) + 2) % 2;
+    } else if (this._field === 0) {
+      this._wPower = down ? 'off' : 'on';
+    } else if (this._field === 1) {
       const n = MODES.length;
-      this._modeSel = (this._modeSel + (down ? 1 : -1) + n) % n;
+      let i = MODES.indexOf(this._wMode);
+      if (i < 0) i = 0;
+      this._wMode = MODES[(i + (down ? 1 : -1) + n) % n];
     } else {
-      const n = this._screen === 'ac' ? 4 : 2;
-      this._sel = (this._sel + (down ? 1 : -1) + n) % n;
+      this._wTemp += down ? -1 : 1;
+      if (this._wTemp < 16) this._wTemp = 16;
+      if (this._wTemp > 30) this._wTemp = 30;
     }
     this.render();
   },
   goBack() {
-    if (this._screen === 'mode' || this._screen === 'temp') {
-      this._screen = 'ac';
-      this._sel = 0;
+    // Edit flow only: BACK moves the cursor one field left,
+    // and from the power field back to the status screen
+    // (unsent edits are discarded). The status screen never
+    // consumes BACK (handled in onKeyUp) — it exits.
+    if (this._field === 2) {
+      this._field = 1;
       this._msg = '';
       this.render();
-      return;
-    }
-    if (this._screen === 'ac') {
-      this._screen = 'status';
-      this._sel = 0;
+    } else if (this._field === 1) {
+      this._field = 0;
       this._msg = '';
       this.render();
-      this.refresh();
-      return;
+    } else {
+      this.backToStatus();
     }
-    this.refresh();
   },
   clearTapArm() {
     if (this._tapTimer) { clearTimeout(this._tapTimer); this._tapTimer = null; }
@@ -306,16 +314,15 @@ export default {
     const code = event && event.code;
     const kc = event && (typeof event.keyCode === 'number' ? event.keyCode
       : (typeof event.which === 'number' ? event.which : -1));
-    // BACK: first press goes back one screen (top screen:
-    // refresh). A press within 3 s of the previous BACK or
-    // of the last tap/swipe is NOT consumed, so the OS exit
-    // sequence proceeds (zai-b40/rdr-b12 rule).
+    // BACK: inside the edit flow it is always consumed and
+    // steps one field left. On the status screen it is NOT
+    // consumed, so the agent exits (user decision
+    // 2026-11-27: no tap/swipe-then-BACK pass-through rule
+    // in this agent; ▶ state BACK = exit).
     if (code === 'Backspace' || code === 'Escape' || code === 'BrowserBack'
         || code === 'Back' || code === 'GoBack' || kc === 4 || kc === 27) {
-      if (Date.now() - this._lastBackAt < 3000
-          || Date.now() - this._lastInteractAt < 3000) return;
+      if (this._screen !== 'ac') return;
       event.preventDefault();
-      this._lastBackAt = Date.now();
       this.goBack();
       return;
     }

@@ -2,7 +2,7 @@
 
 "switchbot" — SwitchBot status viewer + bedroom AC remote
 for Rokid Glasses. Shows the Hub 2 room temperature/humidity
-and all 6 Plug Mini wattages (read-only), and sends the
+and the listed Plug Mini wattages (read-only), and sends the
 bedroom air conditioner a full setAll state (power, mode,
 temperature; fan fixed auto). Design doc:
 ~/workspace/switchbot-laptop/AIUI-DESIGN.md (user-approved
@@ -19,7 +19,26 @@ tap = execute, BACK = one level back (top screen =
 refresh), BACK within 3 s of a swipe or the previous BACK
 passes through to the OS exit. Tap detection is the
 odk-b7 form (GlobalHook arm 500 ms, Enter confirms, arrow
-keys cancel the arm).
+keys cancel the arm). Device-verified by the user
+2026-11-27 (status display + a real AC send).
+
+swb-b2 (2026-11-27, user-specced after the b1 device
+check): the status screen drops the separate AC record
+line — the AC menu row itself renders the last sent state
+(▶エアコン:off:暖房:30℃; ▶エアコン:--:--:--℃ when no
+record). Tapping it opens a cursor edit flow on one line:
+[power] -> [mode] -> [temp], tap moves right, BACK moves
+left; power swipe = on (up) / off (down), tap with off
+sends OFF at once, tap on temp sends ON with the edited
+mode/temp. Modes are 4 (heat/cool/dry/auto — fan dropped,
+never used). Edits are a working copy; returning to the
+status screen unsent discards them and the row shows the
+last sent state again. BACK rule changed for this agent
+only (user decision): no tap/swipe-then-BACK pass-through;
+BACK steps back inside the edit flow, and on the status
+screen BACK is never consumed (it exits). The plug sweep
+also dropped TV2 and the broken Sasazuka ms01 the same
+day (listener-side list; 4 plugs remain).
 
 Pipeline: the page POSTs to the laptop listener
 (GlassesChatServer) at /switchbot/status and
