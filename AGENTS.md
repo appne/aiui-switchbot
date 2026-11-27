@@ -22,6 +22,14 @@ odk-b7 form (GlobalHook arm 500 ms, Enter confirms, arrow
 keys cancel the arm). Device-verified by the user
 2026-11-27 (status display + a real AC send).
 
+swb-b3 (2026-11-27): same as b2, but the AC edit flow
+stays on the status screen — tapping the AC row turns
+that row into the edit line in place (no screen change;
+user request on the b2 device check). Note from the b2
+check: the page's data path needs the glasses' Wi-Fi OFF
+(the listener is reached via the phone-relayed path;
+see ~/TOOLS.md) — b2 itself was fine.
+
 swb-b2 (2026-11-27, user-specced after the b1 device
 check): the status screen drops the separate AC record
 line — the AC menu row itself renders the last sent state

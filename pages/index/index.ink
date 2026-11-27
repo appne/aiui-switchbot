@@ -5,10 +5,12 @@
 </script>
 
 <script setup>
-// swb-b2 (2026-11-27): SwitchBot status viewer + bedroom AC
+// swb-b3 (2026-11-27): SwitchBot status viewer + bedroom AC
 // remote for Rokid Glasses. Design: switchbot-laptop/
 // AIUI-DESIGN.md (user-approved 2026-11-27); b2 UI redesign
-// user-specced and device-driven the same day.
+// user-specced and device-driven the same day; b3 keeps the
+// AC edit flow on the status screen itself (no screen
+// change, user request on the b2 device check).
 // The page talks ONLY to the laptop listener
 // (POST /switchbot/status, POST /switchbot/ac, talk token in
 // the header — same treatment as the talk/radar repos, user
@@ -23,11 +25,13 @@
 // The AC state shown is the last state SENT by this system
 // (the listener's record): IR is one-way and the AC's real
 // state cannot be read back.
-// Screens: status (hub temp/humidity, plugs read-only, and
-// a menu whose AC row itself shows the last sent state,
-// e.g. ▶エアコン:off:暖房:30℃, or ▶エアコン:--:--:--℃ when
-// nothing was ever sent) -> ac edit flow with a cursor that
-// moves right on tap and left on BACK:
+// One screen only: status (hub temp/humidity, plugs
+// read-only, and a menu whose AC row itself shows the last
+// sent state, e.g. ▶エアコン:off:暖房:30℃, or
+// ▶エアコン:--:--:--℃ when nothing was ever sent). Tapping
+// the AC row starts the edit flow IN PLACE on that row —
+// the plugs and hub lines stay on screen — with a cursor
+// that moves right on tap and left on BACK:
 //   エアコン[off]暖房:30℃   power field (swipe: on/off)
 //   tap with off -> send OFF, back to status
 //   tap with on  -> mode field
@@ -37,9 +41,9 @@
 //   tap -> temp field
 //   エアコン:on:暖房[30℃]   temp field (swipe: -/+1 deg)
 //   tap -> send, back to status
-// Edits are a working copy only: returning to the status
-// screen without sending discards them, and the AC row
-// always renders the last SENT state again.
+// Edits are a working copy only: leaving the edit flow
+// without sending discards them, and the AC row always
+// renders the last SENT state again.
 // BACK in this agent (user decision 2026-11-27): BACK only
 // moves the cursor left / steps back inside the edit flow;
 // the tap/swipe-then-BACK pass-through of the other agents
@@ -60,7 +64,7 @@ function fmtW(w) { return String(Math.round(w * 10) / 10) + 'W'; }
 
 export default {
   data: {
-    build: 'swb-b2',
+    build: 'swb-b3',
     head: 'SwitchBot',
     footLine: '',
     L0: '', L1: '', L2: '', L3: '', L4: '', L5: '', L6: '', L7: '',
@@ -72,8 +76,8 @@ export default {
   },
   _base: 'http://100.124.235.107:18765/switchbot/',
   _token: 'gchat-4c1d9a72',
-  _screen: 'status',
   _sel: 0,
+  _editing: false,
   _field: 0,
   _wPower: 'off',
   _wMode: 'heat',
@@ -114,39 +118,35 @@ export default {
     return (this._sel === idx ? '▶ ' : '　') + label;
   },
   render() {
-    let head = 'SwitchBot';
-    let foot = this.data.build;
     const lines = [];
-    if (this._screen === 'status') {
-      lines.push(this._hub
-        ? '室温 ' + fmtNum(this._hub.temp) + '℃ 湿度 ' + fmtNum(this._hub.hum) + '%'
-        : '室温 取得中…');
-      lines.push('プラグ電力（読専）');
-      if (this._plugs) {
-        for (let i = 0; i < this._plugs.length; i++) {
-          const p = this._plugs[i];
-          lines.push(p.ok
-            ? p.name + ' ' + fmtW(p.w) + (p.power === 'off' ? ' (OFF)' : '')
-            : p.name + ' —');
-        }
-      } else {
-        lines.push('取得中…');
+    let foot = this.data.build;
+    lines.push(this._hub
+      ? '室温 ' + fmtNum(this._hub.temp) + '℃ 湿度 ' + fmtNum(this._hub.hum) + '%'
+      : '室温 取得中…');
+    lines.push('プラグ電力（読専）');
+    if (this._plugs) {
+      for (let i = 0; i < this._plugs.length; i++) {
+        const p = this._plugs[i];
+        lines.push(p.ok
+          ? p.name + ' ' + fmtW(p.w) + (p.power === 'off' ? ' (OFF)' : '')
+          : p.name + ' —');
       }
-      lines.push('');
-      if (this._msg) lines.push(this._msg);
+    } else {
+      lines.push('取得中…');
+    }
+    lines.push('');
+    if (this._msg) lines.push(this._msg);
+    if (this._editing) {
+      lines.push(this.editLine());
+      foot += ' スワイプ:変更 タップ:決定 BACK:戻る';
+    } else {
       lines.push(this.menuLine(this.acRowText(), 0));
       lines.push(this.menuLine('状態を更新', 1));
       foot += this._fetchedAt
         ? ' ' + hhmm(this._fetchedAt) + '取得 スワイプ:選択 タップ:実行'
         : ' スワイプ:選択 タップ:実行';
-    } else {
-      head = 'エアコン操作';
-      lines.push('');
-      lines.push(this.editLine());
-      if (this._msg) lines.push(this._msg);
-      foot += ' スワイプ:変更 タップ:決定 BACK:戻る';
     }
-    const patch = { head: head, footLine: foot };
+    const patch = { head: 'SwitchBot', footLine: foot };
     for (let k = 0; k < 14; k++) {
       patch['L' + k] = lines[k] || '';
       patch['L' + k + 'c'] = patch['L' + k] ? 'line' : 'line gone';
@@ -202,11 +202,11 @@ export default {
     }
     if (MODES.indexOf(this._wMode) < 0) this._wMode = 'heat';
     this._field = 0;
-    this._screen = 'ac';
+    this._editing = true;
     this._msg = '';
   },
-  backToStatus() {
-    this._screen = 'status';
+  exitEdit() {
+    this._editing = false;
     this._sel = 0;
     this._msg = '';
     this.render();
@@ -228,7 +228,7 @@ export default {
           const d = (res && res.data) || {};
           if (res && res.statusCode === 200 && d.ac) {
             this._ac = d.ac;
-            this.backToStatus();
+            this.exitEdit();
           } else {
             this._msg = '送信失敗';
             this.render();
@@ -245,7 +245,7 @@ export default {
   fireTap() {
     this._tapLockUntil = Date.now() + 700;
     if (this._sending) return;
-    if (this._screen === 'status') {
+    if (!this._editing) {
       if (this._sel === 0) {
         this.enterEdit();
       } else {
@@ -267,7 +267,7 @@ export default {
     this.render();
   },
   doSwipe(down) {
-    if (this._screen === 'status') {
+    if (!this._editing) {
       this._sel = (this._sel + (down ? 1 : -1) + 2) % 2;
     } else if (this._field === 0) {
       this._wPower = down ? 'off' : 'on';
@@ -285,9 +285,9 @@ export default {
   },
   goBack() {
     // Edit flow only: BACK moves the cursor one field left,
-    // and from the power field back to the status screen
-    // (unsent edits are discarded). The status screen never
-    // consumes BACK (handled in onKeyUp) — it exits.
+    // and from the power field out of the edit flow (unsent
+    // edits are discarded). Outside the edit flow BACK is
+    // never consumed (handled in onKeyUp) — it exits.
     if (this._field === 2) {
       this._field = 1;
       this._msg = '';
@@ -297,7 +297,7 @@ export default {
       this._msg = '';
       this.render();
     } else {
-      this.backToStatus();
+      this.exitEdit();
     }
   },
   clearTapArm() {
@@ -315,13 +315,13 @@ export default {
     const kc = event && (typeof event.keyCode === 'number' ? event.keyCode
       : (typeof event.which === 'number' ? event.which : -1));
     // BACK: inside the edit flow it is always consumed and
-    // steps one field left. On the status screen it is NOT
+    // steps one field left. Outside the edit flow it is NOT
     // consumed, so the agent exits (user decision
     // 2026-11-27: no tap/swipe-then-BACK pass-through rule
     // in this agent; ▶ state BACK = exit).
     if (code === 'Backspace' || code === 'Escape' || code === 'BrowserBack'
         || code === 'Back' || code === 'GoBack' || kc === 4 || kc === 27) {
-      if (this._screen !== 'ac') return;
+      if (!this._editing) return;
       event.preventDefault();
       this.goBack();
       return;
