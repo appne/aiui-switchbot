@@ -91,5 +91,16 @@ Safety (structural, server side):
   送信記録. The AC's real state cannot be read back;
   changes made with the physical remote will diverge.
 
+swb-b4 (2026-11-29): status screen gains a whole-house
+power line (家全体, Remo E instantaneous watts) and a
+60 s auto-refresh while the page is open (both user
+requests). Server side the same day: the listener now
+reads the hub, the aircon/TV plugs and the house power
+from the user's Zabbix first (item-level mirror with a
+10 min staleness guard), falling back to the SwitchBot
+API per value; the status response carries "house":{"w":N}
+(null when Zabbix has no fresh value). The Edged and
+Sasazuka plugs are not in Zabbix and stay API-read.
+
 Voice launch name: "switchbot".
 Personal use only; do not submit for store review.

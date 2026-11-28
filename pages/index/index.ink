@@ -5,6 +5,13 @@
 </script>
 
 <script setup>
+// swb-b4 (2026-11-29): like b3, plus a whole-house power
+// line (Remo E, via the listener's Zabbix mirror) and a
+// 60 s auto-refresh of the status while the page is open
+// (user requests 2026-11-29). On the listener side the
+// hub, the aircon/TV plugs and the house power are read
+// from the user's Zabbix first; the SwitchBot API is
+// only the fallback for the values Zabbix mirrors.
 // swb-b3 (2026-11-27): SwitchBot status viewer + bedroom AC
 // remote for Rokid Glasses. Design: switchbot-laptop/
 // AIUI-DESIGN.md (user-approved 2026-11-27); b2 UI redesign
@@ -64,7 +71,7 @@ function fmtW(w) { return String(Math.round(w * 10) / 10) + 'W'; }
 
 export default {
   data: {
-    build: 'swb-b3',
+    build: 'swb-b4',
     head: 'SwitchBot',
     footLine: '',
     L0: '', L1: '', L2: '', L3: '', L4: '', L5: '', L6: '', L7: '',
@@ -83,6 +90,7 @@ export default {
   _wMode: 'heat',
   _wTemp: 26,
   _hub: null,
+  _house: null,
   _plugs: null,
   _ac: null,
   _fetchedAt: 0,
@@ -92,12 +100,29 @@ export default {
   _tapTimer: null,
   _tapLockUntil: 0,
   _pollTimer: null,
+  _tickTimer: null,
   _pollLeft: 0,
   pollMs: 3000,
   onLoad() {
     this._pollLeft = 20;
     this.render();
     this.fetchStatus();
+    this.startTick();
+  },
+  onUnload() {
+    if (this._tickTimer) { clearTimeout(this._tickTimer); this._tickTimer = null; }
+    if (this._pollTimer) { clearTimeout(this._pollTimer); this._pollTimer = null; }
+  },
+  // Re-fetch the status every 60 s while the page is open
+  // (user request 2026-11-29). The poll loop below chases
+  // the listener's fresh snapshot after each tick.
+  startTick() {
+    if (this._tickTimer) clearTimeout(this._tickTimer);
+    this._tickTimer = setTimeout(() => {
+      this._tickTimer = null;
+      this.refresh();
+      this.startTick();
+    }, 60000);
   },
   acRowText() {
     if (!this._ac) return 'エアコン:--:--:--℃';
@@ -134,6 +159,7 @@ export default {
     } else {
       lines.push('取得中…');
     }
+    if (this._house) lines.push('家全体 ' + fmtW(this._house.w));
     lines.push('');
     if (this._msg) lines.push(this._msg);
     if (this._editing) {
@@ -168,6 +194,7 @@ export default {
           const d = (res && res.data) || {};
           if (d && d.ok) {
             if (d.hub) this._hub = d.hub;
+            if (d.house) this._house = d.house;
             if (Array.isArray(d.plugs)) this._plugs = d.plugs;
             if (d.ac) this._ac = d.ac;
             if (typeof d.fetchedAt === 'number' && d.fetchedAt > 0) this._fetchedAt = d.fetchedAt;
